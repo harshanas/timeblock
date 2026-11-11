@@ -13,6 +13,10 @@ export interface Block {
   repeatDays: number[];
   /** null = repeats forever. */
   repeatEnd: RepeatEnd | null;
+  /** Completion of a one-off block. */
+  done: boolean;
+  /** Completion per occurrence date of a repeating block. */
+  doneDates: Record<string, boolean>;
 }
 export interface Doc {
   tasks: Record<string, Task>;

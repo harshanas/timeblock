@@ -41,7 +41,7 @@ interface Drag {
 
 const DOC_KEYS = ['tasks', 'blocks', 'backlog', 'labels', 'showUnlabeled'] as const;
 const MONDAY_FIRST = WEEK_STARTS_ON === 'Monday';
-const normBlock = (b: Block): Block => ({ ...b, labels: b.labels ?? [], repeatDays: b.repeatDays?.length ? b.repeatDays : ALL_DAYS, repeatEnd: b.repeatEnd ?? null });
+const normBlock = (b: Block): Block => ({ ...b, labels: b.labels ?? [], repeatDays: b.repeatDays?.length ? b.repeatDays : ALL_DAYS, repeatEnd: b.repeatEnd ?? null, done: !!b.done, doneDates: b.doneDates ?? {} });
 const mq = () => window.matchMedia(`(max-width: ${MOBILE_BREAKPOINT - 1}px)`);
 
 const Check = ({ size = 9 }: { size?: number }) => (
@@ -168,6 +168,15 @@ export default class Planner extends React.Component<Props, State> {
     if (b && b.repeat) this.updTask(t.id, { doneDates: { ...(t.doneDates || {}), [date!]: !(t.doneDates || {})[date!] } });
     else this.updTask(t.id, { done: !t.done });
   }
+  /** A block's completion: per occurrence date for routines, a single flag for one-off blocks. */
+  isBlockDone(b: Block, date: string) { return b.repeat ? !!(b.doneDates || {})[date] : !!b.done; }
+  toggleBlockDone(b: Block, date: string) {
+    if (b.repeat) {
+      const dd = { ...(b.doneDates || {}) };
+      if (dd[date]) delete dd[date]; else dd[date] = true;
+      this.updBlock(b.id, { doneDates: dd });
+    } else this.updBlock(b.id, { done: !b.done });
+  }
   newTask(title: string): Task { return { id: uid(), title, labels: [], desc: '', links: [], done: false, doneDates: {} }; }
 
   showUndo(text: string, restore: () => void) {
@@ -241,7 +250,7 @@ export default class Planner extends React.Component<Props, State> {
   }
 
   createBlock(date: string, start: number, end: number, extra: Partial<Block> = {}) {
-    const b: Block = { id: uid(), date, start, end, title: 'New Block', repeat: false, tasks: [], labels: [], repeatDays: ALL_DAYS, repeatEnd: null, ...extra };
+    const b: Block = { id: uid(), date, start, end, title: 'New Block', repeat: false, tasks: [], labels: [], repeatDays: ALL_DAYS, repeatEnd: null, done: false, doneDates: {}, ...extra };
     this.wantFocus = !extra.tasks && !this.state.isMobile;
     this.setState(s => ({ blocks: [...s.blocks, b], sel: { kind: 'block', id: b.id, date }, expanded: null, preview: null, drawerOpen: false }));
     return b;
@@ -585,6 +594,7 @@ export default class Planner extends React.Component<Props, State> {
       const lines = o.vt.slice(0, max);
       const extra = o.vt.length - lines.length;
       const wPct = 100 / o.n!;
+      const bDone = !!real && this.isBlockDone(real, date);
       return (
         <div key={o.b.id + date}
           onPointerDown={real ? e => this.startDrag(e, 'move', real, date) : undefined}
@@ -594,9 +604,20 @@ export default class Planner extends React.Component<Props, State> {
             background: o.ghost ? hexA(c, 0.2) : on ? (o.selected ? darken(c, 0.08) : c) : hexA(c, 0.15), color: on ? '#fff' : darken(c, 0.5),
             borderRadius: 6, padding: h < 30 ? '1px 6px' : '4px 7px', overflow: 'hidden',
             boxShadow: o.selected ? `0 0 0 2px #fff, 0 6px 18px ${hexA(c, 0.45)}` : o.ghost ? `inset 0 0 0 1.5px ${c}` : `inset 0 0 0 1px ${hexA(c, 0.3)}`,
-            zIndex: o.selected ? 10 : o.ghost ? 12 : 2, pointerEvents: o.ghost ? 'none' : 'auto', display: 'flex', flexDirection: 'column', gap: 1, cursor: 'default', transition: 'box-shadow .15s' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 4, fontWeight: 600, fontSize: 12, lineHeight: '15px' }}>
-            <span style={{ flex: 1, minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{o.b.title || 'Untitled'}</span>
+            zIndex: o.selected ? 10 : o.ghost ? 12 : 2, pointerEvents: o.ghost ? 'none' : 'auto', display: 'flex', flexDirection: 'column', gap: 1, cursor: 'default', transition: 'box-shadow .15s, opacity .15s',
+            opacity: bDone && !o.selected ? 0.55 : 1 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontWeight: 600, fontSize: 12, lineHeight: '15px' }}>
+            {real && (
+              <span role="checkbox" aria-checked={bDone} aria-label={`Mark "${real.title || 'Untitled'}" ${bDone ? 'not done' : 'done'}`} title={bDone ? 'Mark not done' : 'Mark done'}
+                onPointerDown={e => e.stopPropagation()}
+                onClick={e => { e.stopPropagation(); this.toggleBlockDone(real, date); }}
+                style={{ padding: 4, margin: -4, flexShrink: 0, display: 'flex', cursor: 'pointer', touchAction: 'manipulation' }}>
+                <span className="blk-check" style={{ width: 12, height: 12, borderRadius: '50%', border: '1.4px solid currentColor', background: bDone ? 'currentColor' : 'transparent', display: 'flex', alignItems: 'center', justifyContent: 'center', transition: 'transform .1s' }}>
+                  {bDone && <svg width="7" height="7" viewBox="0 0 10 10"><path d="M2 5.2 4.2 7.3 8 3" fill="none" stroke={on ? c : '#fff'} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>}
+                </span>
+              </span>
+            )}
+            <span style={{ flex: 1, minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', textDecoration: bDone ? 'line-through' : 'none' }}>{o.b.title || 'Untitled'}</span>
             {!!o.b.repeat && <RepeatIcon size={10} stroke="currentColor" sw={1.6} />}
           </div>
           {showTime && <div style={{ fontSize: 11, lineHeight: '14px', opacity: 0.75, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', fontVariantNumeric: 'tabular-nums' }}>{`${fmtT(o.start)} – ${fmtT(o.end)}`}</div>}
@@ -778,6 +799,7 @@ export default class Planner extends React.Component<Props, State> {
         const ts = sb.tasks.map(id => S.tasks[id]).filter(Boolean);
         tasks = ts.map(t => this.taskItem(t, sb, date, vis, L));
         const doneN = ts.filter(t => this.isDone(t, sb, date)).length;
+        const sbDone = this.isBlockDone(sb, date);
         kicker = !sb.repeat ? 'TIME BLOCK' : sb.repeatDays.length === 7 ? 'DAILY ROUTINE' : 'ROUTINE';
         const setTime = (k: 'start' | 'end', v: string) => {
           const [h, m] = v.split(':').map(Number); if (isNaN(h)) return;
@@ -790,8 +812,14 @@ export default class Planner extends React.Component<Props, State> {
         body = (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <input ref={this.titleRef} value={sb.title} onChange={e => this.updBlock(sb.id, { title: e.target.value })} placeholder="Block name"
-                style={{ border: 'none', outline: 'none', background: 'transparent', fontSize: 22, fontWeight: 700, letterSpacing: -0.5, padding: 0, width: '100%' }} />
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <div onClick={() => this.toggleBlockDone(sb, date)} role="checkbox" aria-checked={sbDone} aria-label={sbDone ? 'Mark block not done' : 'Mark block done'} title={sbDone ? 'Mark not done' : 'Mark done'}
+                  style={{ width: 24, height: 24, borderRadius: '50%', border: `1.8px solid ${sbDone ? '#34C759' : 'rgba(60,60,67,0.3)'}`, background: sbDone ? '#34C759' : 'transparent', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, cursor: 'pointer' }}>
+                  {sbDone && <Check size={12} />}
+                </div>
+                <input ref={this.titleRef} value={sb.title} onChange={e => this.updBlock(sb.id, { title: e.target.value })} placeholder="Block name"
+                  style={{ border: 'none', outline: 'none', background: 'transparent', fontSize: 22, fontWeight: 700, letterSpacing: -0.5, padding: 0, width: '100%', minWidth: 0, color: sbDone ? '#8E8E93' : '#1d1d1f', textDecoration: sbDone ? 'line-through' : 'none' }} />
+              </div>
               <span style={{ color: '#8E8E93', fontSize: 13 }}>{sb.repeat ? `${daysSummary(sb.repeatDays, MONDAY_FIRST)} · showing ${DOWL[dt.getDay()]}, ${MONTHS[dt.getMonth()].slice(0, 3)} ${dt.getDate()}` : `${DOWL[dt.getDay()]}, ${MONTHS[dt.getMonth()]} ${dt.getDate()}`}</span>
             </div>
             <div style={{ background: '#F5F5F7', borderRadius: 10, display: 'flex', flexDirection: 'column' }}>
