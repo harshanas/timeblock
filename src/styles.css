@@ -30,3 +30,6 @@ input[type=time]::-webkit-calendar-picker-indicator{display:none}
 @keyframes tb-sheet-in{from{transform:translateY(24px);opacity:0}to{transform:none;opacity:1}}
 @keyframes tb-drawer-in{from{transform:translateX(-100%)}to{transform:none}}
 @keyframes tb-fade-in{from{opacity:0}to{opacity:1}}
+
+/* task checkbox inside calendar blocks */
+[role=checkbox]:hover > .blk-check{transform:scale(1.25)}

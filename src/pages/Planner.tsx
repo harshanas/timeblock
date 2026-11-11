@@ -604,7 +604,13 @@ export default class Planner extends React.Component<Props, State> {
             const dn = this.isDone(t, real, date);
             return (
               <div key={t.id} style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, lineHeight: '15px', minWidth: 0 }}>
-                <span style={{ width: 7, height: 7, borderRadius: '50%', flexShrink: 0, border: '1.2px solid currentColor', background: dn ? 'currentColor' : 'transparent' }} />
+                {/* Checkbox: padded hit area; pointerdown is swallowed so tapping it doesn't start a block drag. */}
+                <span role="checkbox" aria-checked={dn} aria-label={`Mark "${t.title || 'Untitled'}" ${dn ? 'not done' : 'done'}`} title={dn ? 'Mark not done' : 'Mark done'}
+                  onPointerDown={e => e.stopPropagation()}
+                  onClick={e => { e.stopPropagation(); if (real) this.toggleDone(t, real, date); }}
+                  style={{ padding: 4, margin: -4, flexShrink: 0, display: 'flex', cursor: 'pointer', touchAction: 'manipulation' }}>
+                  <span className="blk-check" style={{ width: 9, height: 9, borderRadius: '50%', border: '1.2px solid currentColor', background: dn ? 'currentColor' : 'transparent', transition: 'transform .1s' }} />
+                </span>
                 <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', textDecoration: dn ? 'line-through' : 'none', opacity: dn ? 0.6 : 1 }}>{t.title}</span>
               </div>
             );
