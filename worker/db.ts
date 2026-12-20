@@ -1,4 +1,4 @@
-import type { Block, Doc, Label, RepeatEnd, SyncPayload, Task } from '../shared/types';
+import type { Block, Doc, Label, RepeatEnd, SyncPayload, Task, TimeSpan } from '../shared/types';
 
 const DEFAULT_LABELS: Label[] = [
   { id: 'work', name: 'Work', color: '#007AFF', on: true },
@@ -45,7 +45,8 @@ export async function loadDoc(db: D1Database): Promise<Doc> {
       repeat: !!r.is_repeat, tasks: json(r.task_ids_json, []), labels: json(r.labels_json, []),
       repeatDays: json(r.repeat_days_json, [0, 1, 2, 3, 4, 5, 6]),
       repeatEnd: json<RepeatEnd | null>(r.repeat_end_json, null),
-      done: !!r.done, doneDates: json(r.done_dates_json, {})
+      done: !!r.done, doneDates: json(r.done_dates_json, {}),
+      timeDates: json(r.time_dates_json, {}), timeFrom: json(r.time_from_json, [])
     })),
     backlog: json<string[]>(m.backlog, []).filter(id => taskMap[id]),
     showUnlabeled: json(m.showUnlabeled, true)
@@ -65,6 +66,19 @@ const doneDates = (v: unknown): Record<string, boolean> => {
   if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) if (x === true && /^\d{4}-\d{2}-\d{2}$/.test(k)) out[k] = true;
   return out;
 };
+const isDate = (v: unknown): v is string => isStr(v) && /^\d{4}-\d{2}-\d{2}$/.test(v);
+const timeSpan = (v: unknown): TimeSpan | null => {
+  const t = v as Partial<TimeSpan> | null | undefined;
+  return isNum(t?.start) && isNum(t.end) && t.start >= 0 && t.start < t.end && t.end <= 1440 ? { start: t.start, end: t.end } : null;
+};
+const timeDates = (v: unknown): Block['timeDates'] => {
+  const out: Block['timeDates'] = {};
+  if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) { const t = timeSpan(x); if (t && isDate(k)) out[k] = t; }
+  return out;
+};
+const timeFrom = (v: unknown): Block['timeFrom'] =>
+  (Array.isArray(v) ? v : []).flatMap(x => { const t = timeSpan(x); return t && isDate(x.from) ? [{ from: x.from as string, ...t }] : []; })
+    .sort((a, b) => a.from.localeCompare(b.from));
 const repeatEnd = (v: unknown): RepeatEnd | null => {
   const e = v as Partial<{ type: string; date: unknown; count: unknown }> | null | undefined;
   if (e?.type === 'until' && isStr(e.date) && /^\d{4}-\d{2}-\d{2}$/.test(e.date)) return { type: 'until', date: e.date };
@@ -100,10 +114,10 @@ export async function applySync(db: D1Database, p: SyncPayload): Promise<void> {
   for (const b of up.blocks ?? []) {
     if (!isStr(b.id) || !isStr(b.date) || !isNum(b.start) || !isNum(b.end)) continue;
     stmts.push(db.prepare(
-      `INSERT INTO blocks (id, date, start_min, end_min, title, is_repeat, task_ids_json, labels_json, repeat_days_json, repeat_end_json, done, done_dates_json, updated_at)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
-       ON CONFLICT(id) DO UPDATE SET date = ?2, start_min = ?3, end_min = ?4, title = ?5, is_repeat = ?6, task_ids_json = ?7, labels_json = ?8, repeat_days_json = ?9, repeat_end_json = ?10, done = ?11, done_dates_json = ?12, updated_at = ?13`
-    ).bind(b.id, b.date, b.start, b.end, isStr(b.title) ? b.title : '', b.repeat ? 1 : 0, JSON.stringify(strArr(b.tasks)), JSON.stringify(strArr(b.labels)), JSON.stringify(dayArr(b.repeatDays)), JSON.stringify(repeatEnd(b.repeatEnd)), b.done ? 1 : 0, JSON.stringify(doneDates(b.doneDates)), now));
+      `INSERT INTO blocks (id, date, start_min, end_min, title, is_repeat, task_ids_json, labels_json, repeat_days_json, repeat_end_json, done, done_dates_json, updated_at, time_dates_json, time_from_json)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+       ON CONFLICT(id) DO UPDATE SET date = ?2, start_min = ?3, end_min = ?4, title = ?5, is_repeat = ?6, task_ids_json = ?7, labels_json = ?8, repeat_days_json = ?9, repeat_end_json = ?10, done = ?11, done_dates_json = ?12, updated_at = ?13, time_dates_json = ?14, time_from_json = ?15`
+    ).bind(b.id, b.date, b.start, b.end, isStr(b.title) ? b.title : '', b.repeat ? 1 : 0, JSON.stringify(strArr(b.tasks)), JSON.stringify(strArr(b.labels)), JSON.stringify(dayArr(b.repeatDays)), JSON.stringify(repeatEnd(b.repeatEnd)), b.done ? 1 : 0, JSON.stringify(doneDates(b.doneDates)), now, JSON.stringify(timeDates(b.timeDates)), JSON.stringify(timeFrom(b.timeFrom))));
   }
   for (const id of strArr(del.labels)) stmts.push(db.prepare(`DELETE FROM labels WHERE id = ?`).bind(id));
   for (const id of strArr(del.tasks)) stmts.push(db.prepare(`DELETE FROM tasks WHERE id = ?`).bind(id));

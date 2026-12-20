@@ -5,6 +5,7 @@ export interface Task {
 }
 /** When a repeating block stops: on a last date (inclusive), or after N occurrences counted from the block's date. */
 export type RepeatEnd = { type: 'until'; date: string } | { type: 'count'; count: number };
+export interface TimeSpan { start: number; end: number }
 export interface Block {
   id: string; date: string; start: number; end: number; title: string; repeat: boolean; tasks: string[];
   /** Labels set on the block itself (in addition to its tasks' labels). */
@@ -17,6 +18,10 @@ export interface Block {
   done: boolean;
   /** Completion per occurrence date of a repeating block. */
   doneDates: Record<string, boolean>;
+  /** Times of a repeating block changed for a single date. Wins over `timeFrom` and `start`/`end`. */
+  timeDates: Record<string, TimeSpan>;
+  /** Times of a repeating block changed from a date onwards, sorted by date. */
+  timeFrom: (TimeSpan & { from: string })[];
 }
 export interface Doc {
   tasks: Record<string, Task>;

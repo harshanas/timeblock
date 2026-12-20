@@ -1,11 +1,11 @@
 // Port of ui/Timeblock Todos.dc.html. Logic mirrors the prototype's Component class; markup and
 // inline styles are copied from the design. Phone (<768px) adaptations are marked "mobile".
 import React from 'react';
-import type { Block, Doc, Label, Task } from '../../shared/types';
+import type { Block, Doc, Label, Task, TimeSpan } from '../../shared/types';
 import { BLOCK_STYLE, HOUR_HEIGHT, MOBILE_BREAKPOINT, WEEK_STARTS_ON } from '../config';
 import { api } from '../api';
 import { Syncer, type SyncStatus } from '../state/sync';
-import { ALL_DAYS, COLORS, DOW, DOWL, MONTHS, dayOrder, daysSummary, endSummary, occursOn, repeatLastDate, shortDate, addDays, clamp, darken, ds, fmtT, hexA, hm, parse, snap, uid } from '../lib/util';
+import { ALL_DAYS, COLORS, DOW, DOWL, MONTHS, dayOrder, daysSummary, endSummary, occursOn, repeatLastDate, shortDate, timeOn, usualTimeOn, withDayTime, withTimeFrom, addDays, clamp, darken, ds, fmtT, hexA, hm, parse, snap, uid } from '../lib/util';
 
 type Sel = { kind: 'block'; id: string; date: string } | { kind: 'task'; id: string } | null;
 type Preview =
@@ -23,7 +23,7 @@ interface State extends Doc {
   isMobile: boolean; mobileDays: 1 | 3; drawerOpen: boolean;
   syncStatus: SyncStatus;
   schedDate: string; schedTime: string; schedTarget: string;
-  undo: { id: number; text: string; restore: () => void } | null;
+  undo: { id: number; text: string; restore: () => void; action?: { label: string; run: () => void } } | null;
   editingLabel: string | null; labelEditDraft: string;
   chipDraft: string | null; chipOwner: string | null;
   colorPicker: string | null;
@@ -41,7 +41,7 @@ interface Drag {
 
 const DOC_KEYS = ['tasks', 'blocks', 'backlog', 'labels', 'showUnlabeled'] as const;
 const MONDAY_FIRST = WEEK_STARTS_ON === 'Monday';
-const normBlock = (b: Block): Block => ({ ...b, labels: b.labels ?? [], repeatDays: b.repeatDays?.length ? b.repeatDays : ALL_DAYS, repeatEnd: b.repeatEnd ?? null, done: !!b.done, doneDates: b.doneDates ?? {} });
+const normBlock = (b: Block): Block => ({ ...b, labels: b.labels ?? [], repeatDays: b.repeatDays?.length ? b.repeatDays : ALL_DAYS, repeatEnd: b.repeatEnd ?? null, done: !!b.done, doneDates: b.doneDates ?? {}, timeDates: b.timeDates ?? {}, timeFrom: b.timeFrom ?? [] });
 const mq = () => window.matchMedia(`(max-width: ${MOBILE_BREAKPOINT - 1}px)`);
 
 const Check = ({ size = 9 }: { size?: number }) => (
@@ -177,12 +177,29 @@ export default class Planner extends React.Component<Props, State> {
       this.updBlock(b.id, { doneDates: dd });
     } else this.updBlock(b.id, { done: !b.done });
   }
+  dayName(date: string) { return `${DOWL[parse(date).getDay()].slice(0, 3)}, ${shortDate(date, ds(this.state.now))}`; }
+  /** Move or resize one day of a routine, offering to apply the new time to later days too. */
+  moveOccurrence(id: string, date: string, t: TimeSpan, verb: string) {
+    const b = this.state.blocks.find(x => x.id === id); if (!b) return;
+    const before = timeOn(b, date);
+    if (before.start === t.start && before.end === t.end) return;
+    this.updBlock(id, withDayTime(b, date, t));
+    this.showUndo(`${verb} ${this.dayName(date)} only`, () => this.setState(s => ({ blocks: s.blocks.map(x => x.id === id ? { ...x, ...withDayTime(x, date, before) } : x) })),
+      { label: 'Apply from this day on', run: () => this.applyTimeFrom(id, date) });
+  }
+  /** Make a day's time the routine's usual time from that day on. Earlier days keep theirs. */
+  applyTimeFrom(id: string, date: string) {
+    const b = this.state.blocks.find(x => x.id === id); if (!b || !b.repeat) return;
+    const { timeDates, timeFrom } = b;
+    this.updBlock(id, withTimeFrom(b, date, timeOn(b, date)));
+    this.showUndo(`New time from ${this.dayName(date)} on`, () => this.updBlock(id, { timeDates, timeFrom }));
+  }
   newTask(title: string): Task { return { id: uid(), title, labels: [], desc: '', links: [], done: false, doneDates: {} }; }
 
-  showUndo(text: string, restore: () => void) {
+  showUndo(text: string, restore: () => void, action?: { label: string; run: () => void }) {
     clearTimeout(this.undoTimer);
     const id = Date.now();
-    this.setState({ undo: { id, text, restore } });
+    this.setState({ undo: { id, text, restore, action } });
     this.undoTimer = setTimeout(() => { if (this.state.undo?.id === id) this.setState({ undo: null }); }, 8000);
   }
   runUndo = () => { const u = this.state.undo; if (!u) return; clearTimeout(this.undoTimer); this.setState({ undo: null }); u.restore(); };
@@ -250,7 +267,7 @@ export default class Planner extends React.Component<Props, State> {
   }
 
   createBlock(date: string, start: number, end: number, extra: Partial<Block> = {}) {
-    const b: Block = { id: uid(), date, start, end, title: 'New Block', repeat: false, tasks: [], labels: [], repeatDays: ALL_DAYS, repeatEnd: null, done: false, doneDates: {}, ...extra };
+    const b: Block = { id: uid(), date, start, end, title: 'New Block', repeat: false, tasks: [], labels: [], repeatDays: ALL_DAYS, repeatEnd: null, done: false, doneDates: {}, timeDates: {}, timeFrom: [], ...extra };
     this.wantFocus = !extra.tasks && !this.state.isMobile;
     this.setState(s => ({ blocks: [...s.blocks, b], sel: { kind: 'block', id: b.id, date }, expanded: null, preview: null, drawerOpen: false }));
     return b;
@@ -285,7 +302,7 @@ export default class Planner extends React.Component<Props, State> {
     const armed = e.pointerType !== 'touch' || mode === 'resize';
     const base = { x0: e.clientX, y0: e.clientY, lastX: e.clientX, lastY: e.clientY, armed };
     if (mode === 'create') this.drag = { mode, day: this.dayFromX(e.clientX), anchor: this.minFromY(e.clientY, true), ...base };
-    else this.drag = { mode, id: b!.id, repeat: b!.repeat, date: b!.date, occDate, start: b!.start, end: b!.end, ...base };
+    else this.drag = { mode, id: b!.id, repeat: b!.repeat, date: b!.repeat ? occDate : b!.date, occDate, ...timeOn(b!, occDate!), ...base };
     if (!armed) {
       const d = this.drag;
       d.timer = setTimeout(() => {
@@ -345,8 +362,9 @@ export default class Planner extends React.Component<Props, State> {
       return;
     }
     if (d.mode === 'create') { this.createBlock(p.date, p.start, p.end); return; }
-    this.updBlock(d.id!, { start: p.start, end: p.end, date: d.repeat ? d.date! : p.date });
-    this.setState({ preview: null, sel: { kind: 'block', id: d.id!, date: d.repeat ? d.occDate! : p.date } });
+    if (d.repeat) this.moveOccurrence(d.id!, p.date, p, d.mode === 'move' ? 'Moved' : 'Resized');
+    else this.updBlock(d.id!, { start: p.start, end: p.end, date: p.date });
+    this.setState({ preview: null, sel: { kind: 'block', id: d.id!, date: p.date } });
   }
 
   /** Popover with preset swatches + a custom color input for one label. */
@@ -502,7 +520,7 @@ export default class Planner extends React.Component<Props, State> {
   // mobile: tap-to-schedule replaces drag-and-drop from the backlog.
   renderSchedule(t: Task) {
     const S = this.state;
-    const options = S.blocks.filter(b => b.repeat ? occursOn(b, S.schedDate) : b.date === S.schedDate).sort((a, b) => a.start - b.start);
+    const options = S.blocks.filter(b => b.repeat ? occursOn(b, S.schedDate) : b.date === S.schedDate).map(b => ({ b, start: timeOn(b, S.schedDate).start })).sort((a, b) => a.start - b.start);
     const go = () => {
       const [h, m] = S.schedTime.split(':').map(Number);
       if (!S.schedDate || isNaN(h)) return;
@@ -529,7 +547,7 @@ export default class Planner extends React.Component<Props, State> {
             <span>Block</span>
             <select value={S.schedTarget} onChange={e => this.setState({ schedTarget: e.target.value })} style={{ ...field, maxWidth: 190 }}>
               <option value="new">New block</option>
-              {options.map(b => <option key={b.id} value={b.id}>{`${fmtT(b.start)} · ${b.title || 'Untitled'}`}</option>)}
+              {options.map(({ b, start }) => <option key={b.id} value={b.id}>{`${fmtT(start)} · ${b.title || 'Untitled'}`}</option>)}
             </select>
           </div>
           {S.schedTarget === 'new' && (
@@ -562,14 +580,16 @@ export default class Planner extends React.Component<Props, State> {
     const days = [...Array(N)].map((_, i) => {
       const date = addDays(ws, i), dt = parse(date), isToday = date === today, wkend = dt.getDay() % 6 === 0;
       const occ: Occ[] = [];
-      for (const b0 of S.blocks) {
-        const b = P && P.kind === 'block' && P.id === b0.id ? { ...b0, start: P.start, end: P.end, date: P.date } : b0;
-        if (b.repeat ? !occursOn(b, date) : b.date !== date) continue;
+      for (const b of S.blocks) {
+        // While dragging, a one-off block follows the preview's day; a routine only changes on the dragged day.
+        const pv = P && P.kind === 'block' && P.id === b.id ? P : null;
+        if (b.repeat ? !occursOn(b, date) : (pv ?? b).date !== date) continue;
+        const { start, end } = pv && pv.date === date ? pv : timeOn(b, date);
         const ts = b.tasks.map(id => S.tasks[id]).filter(Boolean), vt = ts.filter(vis);
         const selected = !!(S.sel && S.sel.kind === 'block' && S.sel.id === b.id && (!b.repeat || S.sel.date === date));
         const own = ownLabels(b);
         if (!selected && (own.length ? !own.some(id => L[id].on) : ts.length > 0 && !vt.length)) continue;
-        occ.push({ b, start: b.start, end: b.end, vt, ts, selected });
+        occ.push({ b, start, end, vt, ts, selected });
       }
       if (P && P.kind === 'create' && P.date === date) occ.push({ ghost: true, b: { id: '__ghost', title: P.title || 'New Block', tasks: [] }, start: P.start, end: P.end, vt: [], ts: [] });
       occ.sort((a, b) => a.start - b.start || b.end - a.end);
@@ -649,7 +669,7 @@ export default class Planner extends React.Component<Props, State> {
     const anyOff = S.labels.some(l => !l.on) || !S.showUnlabeled;
     const countOf = (id: string | null) => Object.values(S.tasks).filter(t => id ? t.labels.includes(id) : !t.labels.some(x => L[x])).length
       + (id ? S.blocks.filter(b => b.labels.includes(id)).length : 0);
-    const routines = S.blocks.filter(b => b.repeat).sort((a, b) => a.start - b.start);
+    const routines = S.blocks.filter(b => b.repeat).sort((a, b) => usualTimeOn(a, today).start - usualTimeOn(b, today).start);
 
     // inspector
     const sb = S.sel && S.sel.kind === 'block' ? S.blocks.find(b => b.id === S.sel!.id) : undefined;
@@ -732,7 +752,7 @@ export default class Planner extends React.Component<Props, State> {
                   <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{b.title || 'Untitled'}</span>
                   {sub && <span style={{ fontSize: 11, color: '#8E8E93', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{sub}</span>}
                 </div>
-                <span style={{ color: '#8E8E93', fontSize: 12, fontVariantNumeric: 'tabular-nums' }}>{fmtT(b.start)}</span>
+                <span style={{ color: '#8E8E93', fontSize: 12, fontVariantNumeric: 'tabular-nums' }}>{fmtT(usualTimeOn(b, today).start)}</span>
               </div>
             );
           })}
@@ -801,12 +821,15 @@ export default class Planner extends React.Component<Props, State> {
         const doneN = ts.filter(t => this.isDone(t, sb, date)).length;
         const sbDone = this.isBlockDone(sb, date);
         kicker = !sb.repeat ? 'TIME BLOCK' : sb.repeatDays.length === 7 ? 'DAILY ROUTINE' : 'ROUTINE';
+        const time = timeOn(sb, date), usual = usualTimeOn(sb, date);
+        const changed = sb.repeat && !!sb.timeDates[date];
         const setTime = (k: 'start' | 'end', v: string) => {
           const [h, m] = v.split(':').map(Number); if (isNaN(h)) return;
-          const mins = h * 60 + (m || 0); let { start, end } = sb;
+          const mins = h * 60 + (m || 0); let { start, end } = time;
           if (k === 'start') { const dur = end - start; start = mins; if (end <= start) end = Math.min(1440, start + dur); }
           else { end = mins || 1440; if (end <= start) start = Math.max(0, end - 15); }
-          this.updBlock(sb.id, { start, end });
+          // A routine shown on a day it doesn't run has no single day to change, so the edit applies from there on.
+          this.updBlock(sb.id, !sb.repeat ? { start, end } : occursOn(sb, date) ? withDayTime(sb, date, { start, end }) : withTimeFrom(sb, date, { start, end }));
         };
         const timeInput = { border: 'none', outline: 'none', background: 'rgba(0,0,0,0.05)', borderRadius: 6, padding: '3px 8px', fontSize: 13, fontVariantNumeric: 'tabular-nums' } as const;
         body = (
@@ -825,15 +848,24 @@ export default class Planner extends React.Component<Props, State> {
             <div style={{ background: '#F5F5F7', borderRadius: 10, display: 'flex', flexDirection: 'column' }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 12px', height: 40, borderBottom: '1px solid rgba(0,0,0,0.06)' }}>
                 <span>Starts</span>
-                <input type="time" step={900} value={hm(sb.start)} onChange={e => setTime('start', e.target.value)} style={timeInput} />
+                <input type="time" step={900} value={hm(time.start)} onChange={e => setTime('start', e.target.value)} style={timeInput} />
               </div>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 12px', height: 40, borderBottom: '1px solid rgba(0,0,0,0.06)' }}>
                 <span>Ends</span>
-                <input type="time" step={900} value={sb.end >= 1440 ? '23:59' : hm(sb.end)} onChange={e => setTime('end', e.target.value)} style={timeInput} />
+                <input type="time" step={900} value={time.end >= 1440 ? '23:59' : hm(time.end)} onChange={e => setTime('end', e.target.value)} style={timeInput} />
               </div>
+              {changed && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '10px 12px', borderBottom: '1px solid rgba(0,0,0,0.06)' }}>
+                  <span style={{ color: '#8E8E93', fontSize: 12 }}>{`Changed for this day only. Usually ${fmtT(usual.start)} – ${fmtT(usual.end)}`}</span>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <button onClick={() => this.updBlock(sb.id, withDayTime(sb, date, usual))} style={{ border: 'none', background: 'rgba(0,0,0,0.05)', color: '#007AFF', borderRadius: 6, height: 24, padding: '0 9px', fontSize: 12, fontWeight: 500, cursor: 'pointer' }}>Reset</button>
+                    <button onClick={() => this.applyTimeFrom(sb.id, date)} style={{ border: 'none', background: 'rgba(0,0,0,0.05)', color: '#007AFF', borderRadius: 6, height: 24, padding: '0 9px', fontSize: 12, fontWeight: 500, cursor: 'pointer' }}>Apply from this day on</button>
+                  </div>
+                </div>
+              )}
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 12px', height: 44 }}>
                 <div style={{ display: 'flex', flexDirection: 'column' }}><span>{sb.repeat ? 'Repeat' : 'Repeat every day'}</span></div>
-                <Toggle on={sb.repeat} w={38} h={22} onClick={() => this.updBlock(sb.id, sb.repeat ? { repeat: false, date, repeatEnd: null } : { repeat: true, repeatDays: ALL_DAYS, repeatEnd: null })} />
+                <Toggle on={sb.repeat} w={38} h={22} onClick={() => this.updBlock(sb.id, { ...time, timeDates: {}, timeFrom: [], repeatEnd: null, ...(sb.repeat ? { repeat: false, date } : { repeat: true, repeatDays: ALL_DAYS }) })} />
               </div>
               {sb.repeat && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '0 12px 12px' }}>
@@ -1044,6 +1076,7 @@ export default class Planner extends React.Component<Props, State> {
         {S.undo && (
           <div role="status" style={{ position: 'fixed', left: '50%', bottom: S.syncStatus === 'error' ? 'calc(60px + env(safe-area-inset-bottom))' : 'calc(16px + env(safe-area-inset-bottom))', transform: 'translateX(-50%)', zIndex: 70, background: 'rgba(29,29,31,0.92)', color: '#fff', borderRadius: 18, padding: '6px 6px 6px 14px', fontSize: 12.5, fontWeight: 500, display: 'flex', alignItems: 'center', gap: 10, boxShadow: '0 6px 20px rgba(0,0,0,0.18)', whiteSpace: 'nowrap', maxWidth: 'calc(100vw - 32px)', animation: 'tb-sheet-in .18s ease-out' }}>
             <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{S.undo.text}</span>
+            {S.undo.action && <button onClick={S.undo.action.run} style={{ border: 'none', background: 'rgba(255,255,255,0.16)', color: '#fff', borderRadius: 12, height: 24, padding: '0 10px', fontSize: 12.5, fontWeight: 600, cursor: 'pointer', flexShrink: 0 }}>{S.undo.action.label}</button>}
             <button onClick={this.runUndo} style={{ border: 'none', background: 'rgba(255,255,255,0.16)', color: '#fff', borderRadius: 12, height: 24, padding: '0 10px', fontSize: 12.5, fontWeight: 600, cursor: 'pointer', flexShrink: 0 }}>Undo</button>
           </div>
         )}

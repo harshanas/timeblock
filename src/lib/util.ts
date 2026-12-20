@@ -1,4 +1,4 @@
-import type { Block } from '../../shared/types';
+import type { Block, TimeSpan } from '../../shared/types';
 
 export const COLORS = ['#007AFF', '#34C759', '#FF9500', '#AF52DE', '#FF3B30', '#FF2D55', '#30B0C7', '#FFCC00', '#5856D6', '#A2845E'];
 export const uid = () => Math.random().toString(36).slice(2, 9) + Math.random().toString(36).slice(2, 6);
@@ -51,6 +51,29 @@ export function occursOn(b: Repeating, date: string): boolean {
   if (b.repeatEnd?.type === 'count' && date < b.date) return false;
   const last = repeatLastDate(b);
   return !last || date <= last;
+}
+
+type Timed = Pick<Block, 'start' | 'end' | 'repeat' | 'timeDates' | 'timeFrom'>;
+/** A block's usual time on a date, ignoring a change made to that day only. */
+export function usualTimeOn(b: Timed, date: string): TimeSpan {
+  const t = (b.repeat && b.timeFrom.filter(x => x.from <= date).pop()) || b;
+  return { start: t.start, end: t.end };
+}
+/** The time a block actually occupies on a date. */
+export const timeOn = (b: Timed, date: string): TimeSpan => (b.repeat && b.timeDates[date]) || usualTimeOn(b, date);
+
+/** Change a repeating block's time on one date only. */
+export function withDayTime(b: Block, date: string, t: TimeSpan): Pick<Block, 'timeDates'> {
+  const timeDates = { ...b.timeDates }, usual = usualTimeOn(b, date);
+  if (t.start === usual.start && t.end === usual.end) delete timeDates[date]; else timeDates[date] = { start: t.start, end: t.end };
+  return { timeDates };
+}
+/** Change a repeating block's time on a date and all later ones; earlier dates keep theirs. */
+export function withTimeFrom(b: Block, date: string, t: TimeSpan): Pick<Block, 'timeDates' | 'timeFrom'> {
+  return {
+    timeDates: Object.fromEntries(Object.entries(b.timeDates).filter(([d]) => d < date)),
+    timeFrom: [...b.timeFrom.filter(x => x.from < date), { from: date, start: t.start, end: t.end }]
+  };
 }
 
 /** "Nov 20", with the year when it differs from `today`'s. */
